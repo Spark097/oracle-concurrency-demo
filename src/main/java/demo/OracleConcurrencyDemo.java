@@ -26,21 +26,26 @@ public class OracleConcurrencyDemo {
     // FOR UPDATE WAIT タイムアウト時のエラーコード
     private static final int ORA_RESOURCE_BUSY_WAIT_EXPIRED = 30006;
 
+    /** 2 つのセッション（A・B）を使って 1 つの検証シナリオを実行する関数型インターフェース。 */
     @FunctionalInterface
     private interface Scenario {
-        void run(Connection a, Connection b, StepCounter step) throws SQLException;
+        /** シナリオ内の SQL 手順を順番に実行する。 */
+        void run(Connection sessionA, Connection sessionB, StepCounter step) throws SQLException;
     }
 
+    /** シナリオ内のステップ番号を 1 から連番で採番するカウンター。 */
     private static final class StepCounter {
-        // シナリオ内のステップ番号
+        // シナリオ内の現在のステップ番号
         private int count = 0;
 
+        /** 次のステップ番号を採番して返す。 */
         int next() {
-            // 次のステップ番号を採番する
+            // カウンターを 1 進めて返す
             return ++count;
         }
     }
 
+    /** 4 つの並行処理シナリオを順番に実行するエントリポイント。 */
     public static void main(String[] args) throws SQLException {
         // シナリオ1: 書き込みは読み取りをブロックしない
         runScenario("シナリオ1: 書き込みは読み取りをブロックしない", (a, b, step) -> {
@@ -52,17 +57,17 @@ public class OracleConcurrencyDemo {
                     """);
 
             // B が通常の SELECT を実行する（ブロックされず更新前の 10 を読む）
-            executeSelectQty(step, "B", b, """
+            selectQty(step, "B", b, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
                     """);
 
             // A が更新をコミットする
-            executeCommit(step, "A", a);
+            commitTransaction(step, "A", a);
 
             // B が再度 SELECT を実行する（コミット後の 5 を読む）
-            executeSelectQty(step, "B", b, """
+            selectQty(step, "B", b, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
@@ -79,7 +84,7 @@ public class OracleConcurrencyDemo {
                     """);
 
             // B が 2 秒待ちで行ロック取得を試みる（A のロックによりタイムアウト）
-            executeSelectQtyForUpdateWait(step, "B", b, """
+            selectQtyForUpdateWait(step, "B", b, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
@@ -87,10 +92,10 @@ public class OracleConcurrencyDemo {
                     """);
 
             // A が更新をコミットし、行ロックを解放する
-            executeCommit(step, "A", a);
+            commitTransaction(step, "A", a);
 
             // B が再度行ロック取得を試みる（ロック解放後のため 5 を取得）
-            executeSelectQtyForUpdateWait(step, "B", b, """
+            selectQtyForUpdateWait(step, "B", b, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
@@ -101,14 +106,14 @@ public class OracleConcurrencyDemo {
         // シナリオ3: ロストアップデート
         runScenario("シナリオ3: ロストアップデート", (a, b, step) -> {
             // A が現在の在庫（10）を読み取る
-            int qtyA = executeSelectQty(step, "A", a, """
+            int qtyA = selectQty(step, "A", a, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
                     """);
 
             // B も同じ在庫（10）を読み取る
-            int qtyB = executeSelectQty(step, "B", b, """
+            int qtyB = selectQty(step, "B", b, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
@@ -127,7 +132,7 @@ public class OracleConcurrencyDemo {
                     """.formatted(nextQtyA));
 
             // A が変更をコミットする
-            executeCommit(step, "A", a);
+            commitTransaction(step, "A", a);
 
             // B が古い読取値に基づく定数 5 で上書きする（A の更新が失われる）
             executeUpdate(step, "B", b, """
@@ -137,10 +142,10 @@ public class OracleConcurrencyDemo {
                     """.formatted(nextQtyB));
 
             // B が変更をコミットする
-            executeCommit(step, "B", b);
+            commitTransaction(step, "B", b);
 
             // 最終的な在庫を確認する（2 ではなく 5 になる）
-            executeSelectQty(step, "A", a, """
+            selectQty(step, "A", a, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
@@ -150,14 +155,14 @@ public class OracleConcurrencyDemo {
         // シナリオ4: アトミック更新
         runScenario("シナリオ4: アトミック更新", (a, b, step) -> {
             // A が現在の在庫（10）を読み取る
-            executeSelectQty(step, "A", a, """
+            selectQty(step, "A", a, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
                     """);
 
             // B が現在の在庫（10）を読み取る
-            executeSelectQty(step, "B", b, """
+            selectQty(step, "B", b, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
@@ -171,7 +176,7 @@ public class OracleConcurrencyDemo {
                     """);
 
             // A が変更をコミットする
-            executeCommit(step, "A", a);
+            commitTransaction(step, "A", a);
 
             // B が相対値（qty - 5）で更新する（最新値 7 から減算される）
             executeUpdate(step, "B", b, """
@@ -181,10 +186,10 @@ public class OracleConcurrencyDemo {
                     """);
 
             // B が変更をコミットする
-            executeCommit(step, "B", b);
+            commitTransaction(step, "B", b);
 
             // 最終的な在庫を確認する（正しく 2 になる）
-            executeSelectQty(step, "A", a, """
+            selectQty(step, "A", a, """
                     SELECT qty
                       FROM stock
                      WHERE id = 1
@@ -192,20 +197,21 @@ public class OracleConcurrencyDemo {
         });
     }
 
+    /** テーブル初期化・2 セッション接続・シナリオ実行・ロールバック＆クローズを一括で行う。 */
     private static void runScenario(String title, Scenario scenario) throws SQLException {
         // シナリオの見出しを表示する
         System.out.println("=== " + title + " ===");
         // 検証用テーブルを初期状態に戻す
-        resetTable();
+        resetStockTable();
 
         // セッション A・B の接続を準備する
         Connection sessionA = null;
         Connection sessionB = null;
         try {
             // セッション A を開く
-            sessionA = openConnection();
+            sessionA = openManualCommitConnection();
             // セッション B を開く
-            sessionB = openConnection();
+            sessionB = openManualCommitConnection();
             // シナリオを実行する
             scenario.run(sessionA, sessionB, new StepCounter());
         } finally {
@@ -218,9 +224,10 @@ public class OracleConcurrencyDemo {
         System.out.println();
     }
 
-    private static void resetTable() throws SQLException {
+    /** stock テーブルを再作成し、初期行 (1, 10) を挿入してコミットする。 */
+    private static void resetStockTable() throws SQLException {
         // 初期化用の接続とステートメントを開く
-        try (Connection conn = openConnection();
+        try (Connection conn = openManualCommitConnection();
                 Statement stmt = conn.createStatement()) {
             try {
                 // 既存の stock テーブルを削除する
@@ -253,7 +260,8 @@ public class OracleConcurrencyDemo {
         }
     }
 
-    private static Connection openConnection() throws SQLException {
+    /** 自動コミット無効（手動トランザクション制御）の JDBC 接続を開く。 */
+    private static Connection openManualCommitConnection() throws SQLException {
         // 環境変数 ORACLE_PASSWORD からパスワードを取得する
         String password = System.getenv("ORACLE_PASSWORD");
         // 未設定の場合はデフォルトパスワードを使用する
@@ -268,6 +276,7 @@ public class OracleConcurrencyDemo {
         return conn;
     }
 
+    /** 未確定の変更をロールバックし、接続を安全にクローズする。 */
     private static void rollbackAndClose(Connection conn) {
         // 未接続の場合は何もしない
         if (conn == null) {
@@ -287,6 +296,7 @@ public class OracleConcurrencyDemo {
         }
     }
 
+    /** UPDATE 文を実行し、更新行数と所要時間をタイムライン形式で出力する。 */
     private static void executeUpdate(StepCounter step, String session, Connection conn, String sql)
             throws SQLException {
         // 実行開始時刻を記録する
@@ -296,12 +306,12 @@ public class OracleConcurrencyDemo {
             // 更新行数を取得する
             int updated = stmt.executeUpdate(sql);
             // 実行結果をタイムライン形式で出力する
-            printStep(step.next(), session, sql, updated + "行更新", start);
+            printTimelineStep(step.next(), session, sql, updated + "行更新", start);
         }
     }
 
-    private static int executeSelectQty(StepCounter step, String session, Connection conn, String sql)
-            throws SQLException {
+    /** SELECT 文で qty を取得し、結果と所要時間を出力して値を返す。 */
+    private static int selectQty(StepCounter step, String session, Connection conn, String sql) throws SQLException {
         // 実行開始時刻を記録する
         long start = System.nanoTime();
         // SELECT 文を実行する
@@ -314,13 +324,14 @@ public class OracleConcurrencyDemo {
             // qty 列の値を取得する
             int qty = rs.getInt(1);
             // 実行結果をタイムライン形式で出力する
-            printStep(step.next(), session, sql, "qty=" + qty, start);
+            printTimelineStep(step.next(), session, sql, "qty=" + qty, start);
             // 取得した在庫数を返す
             return qty;
         }
     }
 
-    private static void executeSelectQtyForUpdateWait(StepCounter step, String session, Connection conn, String sql)
+    /** FOR UPDATE WAIT 付き SELECT を実行し、ロック待ちタイムアウトも結果として出力する。 */
+    private static void selectQtyForUpdateWait(StepCounter step, String session, Connection conn, String sql)
             throws SQLException {
         // 実行開始時刻を記録する
         long start = System.nanoTime();
@@ -334,7 +345,7 @@ public class OracleConcurrencyDemo {
             // qty 列の値を取得する
             int qty = rs.getInt(1);
             // 取得できた値をタイムライン形式で出力する
-            printStep(step.next(), session, sql, "qty=" + qty, start);
+            printTimelineStep(step.next(), session, sql, "qty=" + qty, start);
         } catch (SQLException e) {
             // Oracle のエラーコードを確認する
             int code = e.getErrorCode();
@@ -343,7 +354,7 @@ public class OracleConcurrencyDemo {
                 // ORA-XXXXX 形式のコード文字列を組み立てる
                 String oraCode = String.format(Locale.US, "ORA-%05d", code);
                 // エラー結果をタイムライン形式で出力する
-                printStep(step.next(), session, sql, oraCode + "（ロック待ちタイムアウト）", start);
+                printTimelineStep(step.next(), session, sql, oraCode + "（ロック待ちタイムアウト）", start);
                 return;
             }
             // 想定外のエラーはそのまま再送出する
@@ -351,16 +362,18 @@ public class OracleConcurrencyDemo {
         }
     }
 
-    private static void executeCommit(StepCounter step, String session, Connection conn) throws SQLException {
+    /** 指定セッションのトランザクションをコミットし、結果を出力する。 */
+    private static void commitTransaction(StepCounter step, String session, Connection conn) throws SQLException {
         // 実行開始時刻を記録する
         long start = System.nanoTime();
         // トランザクションをコミットする
         conn.commit();
         // コミット結果をタイムライン形式で出力する
-        printStep(step.next(), session, "COMMIT", "コミット完了", start);
+        printTimelineStep(step.next(), session, "COMMIT", "コミット完了", start);
     }
 
-    private static void printStep(int stepNumber, String session, String sql, String result, long startNanos) {
+    /** 1 ステップ分の実行結果をタイムライン形式で標準出力へ書き出す。 */
+    private static void printTimelineStep(int stepNumber, String session, String sql, String result, long startNanos) {
         // 経過時間を秒単位で算出する
         double elapsedSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
         // 1 行のタイムライン形式で標準出力へ書き出す
@@ -369,13 +382,14 @@ public class OracleConcurrencyDemo {
                 "[%d] %s: %s → %s (%.2fs)%n",
                 stepNumber,
                 session,
-                toSingleLine(sql),
+                formatSqlAsSingleLine(sql),
                 result,
                 elapsedSeconds);
     }
 
-    private static String toSingleLine(String sql) {
-        // 複数行の SQL をログ表示用に 1 行へ整形する
+    /** 複数行の SQL をタイムライン表示用に 1 行へ整形する。 */
+    private static String formatSqlAsSingleLine(String sql) {
+        // 改行と連続空白を半角スペース 1 つにまとめる
         return sql.trim().replaceAll("\\s+", " ");
     }
 }
