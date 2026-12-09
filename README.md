@@ -32,3 +32,11 @@ mvn -q compile exec:java
 ```bash
 ORACLE_PASSWORD=your_password mvn -q compile exec:java
 ```
+
+## コードフォーマット
+
+Spotless（Palantir Java Format）で自動整形できます。
+
+```bash
+mvn spotless:apply
+```

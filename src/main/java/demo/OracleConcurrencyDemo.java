@@ -221,7 +221,7 @@ public class OracleConcurrencyDemo {
     private static void resetTable() throws SQLException {
         // 初期化用の接続とステートメントを開く
         try (Connection conn = openConnection();
-             Statement stmt = conn.createStatement()) {
+                Statement stmt = conn.createStatement()) {
             try {
                 // 既存の stock テーブルを削除する
                 stmt.execute("""
@@ -306,7 +306,7 @@ public class OracleConcurrencyDemo {
         long start = System.nanoTime();
         // SELECT 文を実行する
         try (Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery(sql)) {
+                ResultSet rs = stmt.executeQuery(sql)) {
             // 対象行が存在しない場合は例外とする
             if (!rs.next()) {
                 throw new SQLException("stock テーブルに行が見つかりません");
@@ -326,7 +326,7 @@ public class OracleConcurrencyDemo {
         long start = System.nanoTime();
         // FOR UPDATE WAIT 付きで SELECT を実行する
         try (Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery(sql)) {
+                ResultSet rs = stmt.executeQuery(sql)) {
             // 対象行が存在しない場合は例外とする
             if (!rs.next()) {
                 throw new SQLException("stock テーブルに行が見つかりません");
@@ -364,8 +364,14 @@ public class OracleConcurrencyDemo {
         // 経過時間を秒単位で算出する
         double elapsedSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
         // 1 行のタイムライン形式で標準出力へ書き出す
-        System.out.printf(Locale.US, "[%d] %s: %s → %s (%.2fs)%n",
-                stepNumber, session, toSingleLine(sql), result, elapsedSeconds);
+        System.out.printf(
+                Locale.US,
+                "[%d] %s: %s → %s (%.2fs)%n",
+                stepNumber,
+                session,
+                toSingleLine(sql),
+                result,
+                elapsedSeconds);
     }
 
     private static String toSingleLine(String sql) {
