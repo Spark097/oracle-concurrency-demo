@@ -1,14 +1,14 @@
-package demo;
+package demo.common;
 
 import java.util.Locale;
 
 /** シナリオ内のステップ番号を管理し、実行結果を 1 行のタイムライン形式で出力する。 */
-final class TimelineLogger {
+public final class TimelineLogger {
 
     private int stepCount = 0;
 
     /** 1 ステップ分の SQL 実行結果と経過時間を標準出力へ書き出す。 */
-    void log(String sessionName, String sql, String result, long startNanos) {
+    public void log(String sessionName, String sql, String result, long startNanos) {
         double elapsedSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
         System.out.printf(
                 Locale.US,

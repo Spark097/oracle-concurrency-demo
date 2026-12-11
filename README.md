@@ -33,6 +33,12 @@ mvn -q compile exec:java
 ORACLE_PASSWORD=your_password mvn -q compile exec:java
 ```
 
+特定のシナリオ番号だけ実行したい場合は `-Dexec.args` で指定できます。
+
+```bash
+mvn -q compile exec:java -Dexec.args="5 6"
+```
+
 ## フォーマット・静的解析
 
 - コード自動整形（Spotless / Palantir Java Format）:

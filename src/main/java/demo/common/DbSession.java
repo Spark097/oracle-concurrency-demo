@@ -1,13 +1,15 @@
-package demo;
+package demo.common;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
+import java.util.OptionalInt;
+import java.util.function.Function;
 
 /** 1 つの DB セッション（手動コミット接続）を表し、SQL 実行とタイムライン出力を担う。 */
-final class DbSession implements AutoCloseable {
+public final class DbSession implements AutoCloseable {
 
     // Oracle 23ai/26ai は WAIT タイムアウト時に ORA-00054、旧バージョンは ORA-30006 を返す
     private static final int ORA_RESOURCE_BUSY = 54;
@@ -17,6 +19,13 @@ final class DbSession implements AutoCloseable {
     private final Connection connection;
     private final TimelineLogger logger;
 
+    /** ResultSet の現在行を任意の型へ変換する関数型インターフェース。 */
+    @FunctionalInterface
+    public interface RowMapper<T> {
+        /** 現在行から値を取り出す。 */
+        T map(ResultSet rs) throws SQLException;
+    }
+
     /** 指定された接続とロガーでセッションを生成する。 */
     private DbSession(String name, Connection connection, TimelineLogger logger) {
         this.name = name;
@@ -25,46 +34,53 @@ final class DbSession implements AutoCloseable {
     }
 
     /** 指定したセッション名で新しい DB セッションを開く。 */
-    static DbSession open(String name, DatabaseConfig config, TimelineLogger logger) throws SQLException {
+    public static DbSession open(String name, DatabaseConfig config, TimelineLogger logger) throws SQLException {
         return new DbSession(name, config.openConnection(), logger);
     }
 
-    /** UPDATE 文を実行し、更新行数をタイムラインへ出力する。 */
-    void update(String sql) throws SQLException {
+    /** UPDATE 文を実行し、更新行数をタイムラインへ出力して返す。 */
+    public int update(String sql) throws SQLException {
         long start = System.nanoTime();
         try (Statement stmt = connection.createStatement()) {
             int updated = stmt.executeUpdate(sql);
             logger.log(name, sql, updated + "行更新", start);
+            return updated;
         }
     }
 
     /** SELECT 文で qty を取得し、結果を出力して値を返す。 */
-    int selectQty(String sql) throws SQLException {
-        long start = System.nanoTime();
-        int qty = querySingleInt(sql);
-        logger.log(name, sql, "qty=" + qty, start);
-        return qty;
+    public int selectQty(String sql) throws SQLException {
+        return selectOne(sql, rs -> rs.getInt(1), qty -> "qty=" + qty);
     }
 
-    /** FOR UPDATE WAIT 付き SELECT を実行し、ロック待ちタイムアウトも結果として出力する。 */
-    void selectQtyForUpdateWait(String sql) throws SQLException {
+    /** 単一行の SELECT 文を実行し、指定したマッパーと表示形式で結果を出力して返す。 */
+    public <T> T selectOne(String sql, RowMapper<T> mapper, Function<T, String> formatter) throws SQLException {
+        long start = System.nanoTime();
+        T value = querySingleRow(sql, mapper);
+        logger.log(name, sql, formatter.apply(value), start);
+        return value;
+    }
+
+    /** FOR UPDATE WAIT 付き SELECT を実行し、取得できた場合は qty を、ロック待ちタイムアウト時は空を返す。 */
+    public OptionalInt selectQtyForUpdateWait(String sql) throws SQLException {
         long start = System.nanoTime();
         try {
-            int qty = querySingleInt(sql);
+            int qty = querySingleRow(sql, rs -> rs.getInt(1));
             logger.log(name, sql, "qty=" + qty, start);
+            return OptionalInt.of(qty);
         } catch (SQLException e) {
             int code = e.getErrorCode();
             if (code == ORA_RESOURCE_BUSY_WAIT_EXPIRED || code == ORA_RESOURCE_BUSY) {
                 String oraCode = String.format(Locale.US, "ORA-%05d", code);
                 logger.log(name, sql, oraCode + "（ロック待ちタイムアウト）", start);
-                return;
+                return OptionalInt.empty();
             }
             throw e;
         }
     }
 
     /** 現在のトランザクションをコミットして結果を出力する。 */
-    void commit() throws SQLException {
+    public void commit() throws SQLException {
         long start = System.nanoTime();
         connection.commit();
         logger.log(name, "COMMIT", "コミット完了", start);
@@ -85,14 +101,14 @@ final class DbSession implements AutoCloseable {
         }
     }
 
-    /** 単一の整数カラムを返す SELECT 文を実行する。 */
-    private int querySingleInt(String sql) throws SQLException {
+    /** 単一行を返す SELECT 文を実行し、マッパーで変換する。 */
+    private <T> T querySingleRow(String sql, RowMapper<T> mapper) throws SQLException {
         try (Statement stmt = connection.createStatement();
                 ResultSet rs = stmt.executeQuery(sql)) {
             if (!rs.next()) {
-                throw new SQLException("stock テーブルに行が見つかりません");
+                throw new SQLException("対象行が見つかりません");
             }
-            return rs.getInt(1);
+            return mapper.map(rs);
         }
     }
 }
