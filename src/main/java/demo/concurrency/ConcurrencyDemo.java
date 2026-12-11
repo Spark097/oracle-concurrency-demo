@@ -4,7 +4,10 @@ import demo.common.DatabaseConfig;
 import demo.common.ScenarioRunner;
 import demo.common.ScenarioRunner.ScenarioDefinition;
 import demo.concurrency.part1.SameRowScenarios;
+import demo.concurrency.part2.ReadConsistencyScenarios;
+import demo.concurrency.part3.CrossRowScenarios;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -14,10 +17,15 @@ public final class ConcurrencyDemo {
     /** エントリポイント専用クラスのためインスタンス化を禁止する。 */
     private ConcurrencyDemo() {}
 
-    /** 登録済みの並行処理シナリオを順番に実行する。 */
+    /** 登録済みの並行処理シナリオ（第1回〜第3回）を順番に実行する。 */
     public static void main(String[] args) throws SQLException {
         ScenarioRunner runner = new ScenarioRunner(DatabaseConfig.fromEnv());
-        List<ScenarioDefinition> scenarios = SameRowScenarios.all();
+
+        List<ScenarioDefinition> scenarios = new ArrayList<>();
+        scenarios.addAll(SameRowScenarios.all());
+        scenarios.addAll(ReadConsistencyScenarios.all());
+        scenarios.addAll(CrossRowScenarios.all());
+
         Set<String> selectedIds = Set.of(args);
         runner.runAll(scenarios, selectedIds);
     }

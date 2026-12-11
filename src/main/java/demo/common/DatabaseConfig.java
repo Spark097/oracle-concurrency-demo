@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Properties;
 
 /** Oracle 接続設定の保持と、検証用テーブルの初期化を担当する。 */
 public final class DatabaseConfig {
@@ -33,7 +34,12 @@ public final class DatabaseConfig {
 
     /** 自動コミット無効（手動トランザクション制御）の JDBC 接続を開く。 */
     public Connection openConnection() throws SQLException {
-        Connection conn = DriverManager.getConnection(jdbcUrl, user, password);
+        Properties props = new Properties();
+        props.setProperty("user", user);
+        props.setProperty("password", password);
+        // Docker ポート転送越しでも setQueryTimeout のキャンセルが確実に届くよう OOB を無効化する
+        props.setProperty("oracle.net.disableOob", "true");
+        Connection conn = DriverManager.getConnection(jdbcUrl, props);
         conn.setAutoCommit(false);
         return conn;
     }
@@ -48,6 +54,16 @@ public final class DatabaseConfig {
                 stmt.executeUpdate(insertSql);
             }
             conn.commit();
+        }
+    }
+
+    /** DDL 直後の READ ONLY / SERIALIZABLE での ORA-01466 を避けるため SCN-時刻マッピング境界を待つ。 */
+    public void awaitSnapshotBoundary() {
+        try {
+            // Oracle の SCN と時刻の対応粒度は最大約 3 秒のため、DDL 直後のスナップショット競合を防ぐ
+            Thread.sleep(3_100L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
