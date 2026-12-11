@@ -77,7 +77,7 @@ public final class SameRowScenarios {
     }
 
     /** 基本の stock(id, qty) テーブルを初期化し、(1, 10) を登録する。 */
-    private static void initStockTable(DatabaseConfig config) throws SQLException {
+    private static String initStockTable(DatabaseConfig config) throws SQLException {
         config.recreateTable("stock", """
                 CREATE TABLE stock (
                     id  NUMBER PRIMARY KEY,
@@ -87,10 +87,11 @@ public final class SameRowScenarios {
                 INSERT INTO stock (id, qty)
                 VALUES (1, 10)
                 """);
+        return "stock(id=1, qty=10)";
     }
 
     /** バージョン列付きの stock(id, qty, version) テーブルを初期化し、(1, 10, 1) を登録する。 */
-    private static void initVersionedStockTable(DatabaseConfig config) throws SQLException {
+    private static String initVersionedStockTable(DatabaseConfig config) throws SQLException {
         config.recreateTable("stock", """
                 CREATE TABLE stock (
                     id      NUMBER PRIMARY KEY,
@@ -101,6 +102,7 @@ public final class SameRowScenarios {
                 INSERT INTO stock (id, qty, version)
                 VALUES (1, 10, 1)
                 """);
+        return "stock(id=1, qty=10, version=1)";
     }
 
     /** シナリオ1: 未コミットの UPDATE 中でも、別セッションの通常の SELECT はブロックされない。 */

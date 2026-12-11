@@ -12,8 +12,8 @@ public final class ScenarioRunner {
     /** シナリオ開始前のテーブル初期化処理を表す関数型インターフェース。 */
     @FunctionalInterface
     public interface TableInitializer {
-        /** 対象テーブルと初期データを準備する。 */
-        void init(DatabaseConfig config) throws SQLException;
+        /** 対象テーブルと初期データを準備し、初期状態の説明文字列を返す。 */
+        String init(DatabaseConfig config) throws SQLException;
     }
 
     /** 2 つのセッションを使って 1 つの検証シナリオを実行する関数型インターフェース。 */
@@ -43,7 +43,8 @@ public final class ScenarioRunner {
     /** 単一シナリオの初期化・実行・後始末を行う。 */
     public void run(ScenarioDefinition scenario) throws SQLException {
         System.out.println("=== " + scenario.title() + " ===");
-        scenario.initializer().init(config);
+        String initialState = scenario.initializer().init(config);
+        System.out.println("初期状態: " + initialState);
 
         TimelineLogger logger = new TimelineLogger();
         try (DbSession sessionA = DbSession.open("A", config, logger);
