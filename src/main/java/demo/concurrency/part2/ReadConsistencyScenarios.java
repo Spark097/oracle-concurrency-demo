@@ -57,12 +57,12 @@ public final class ReadConsistencyScenarios {
                         ReadConsistencyScenarios::serializableConflict),
                 new ScenarioDefinition(
                         "12",
-                        "シナリオ12: 同一主キーの同時 INSERT（A がコミット）",
+                        "シナリオ12: 同じ主キーの同時 INSERT（A がコミット）",
                         ReadConsistencyScenarios::initStockTable,
                         ReadConsistencyScenarios::duplicatePrimaryKeyCommit),
                 new ScenarioDefinition(
                         "12b",
-                        "シナリオ12b: 同一主キーの同時 INSERT（A がロールバック）",
+                        "シナリオ12b: 同じ主キーの同時 INSERT（A がロールバック）",
                         ReadConsistencyScenarios::initStockTable,
                         ReadConsistencyScenarios::duplicatePrimaryKeyRollback));
     }
@@ -182,41 +182,112 @@ public final class ReadConsistencyScenarios {
                 """, ORA_CANT_SERIALIZE_ACCESS);
     }
 
-    /** シナリオ12: 同一主キーを A が未コミットで INSERT 中、B の INSERT は待機し、A コミット後は一意制約違反になる。 */
+    /** シナリオ12: 同一主キーを A が未コミットで INSERT 中、B の INSERT は待機し、A コミット後に一意制約違反になる。 */
     private static void duplicatePrimaryKeyCommit(DbSession a, DbSession b) throws SQLException {
         a.update("""
                 INSERT INTO stock (id, qty)
                 VALUES (2, 20)
                 """);
-        // A が未コミットのため B は待機し、2 秒でタイムアウト（ORA-01013）する
-        b.updateWithTimeout("""
+
+        String insertB = """
                 INSERT INTO stock (id, qty)
                 VALUES (2, 30)
-                """, 2);
+                """;
+        b.logWaiting(insertB);
+        ConcurrentAction taskB = startConcurrentAction(() -> b.updateExpectingError(insertB, ORA_UNIQUE_CONSTRAINT_VIOLATED));
+
+        // B が主キーのロック待ちに入った状態で 1 秒後に A がコミットする
+        sleepQuietly(1_000);
         a.commit();
-        // A のコミット後に再実行すると一意制約違反（ORA-00001）になる
-        b.updateExpectingError("""
-                INSERT INTO stock (id, qty)
-                VALUES (2, 30)
-                """, ORA_UNIQUE_CONSTRAINT_VIOLATED);
+        taskB.await();
     }
 
-    /** シナリオ12b: 同一主キーを INSERT した A がロールバックすれば、B の INSERT は成功する。 */
+    /** シナリオ12b: 同一主キーを INSERT した A がロールバックすれば、待機していた B の INSERT は成功する。 */
     private static void duplicatePrimaryKeyRollback(DbSession a, DbSession b) throws SQLException {
         a.update("""
                 INSERT INTO stock (id, qty)
                 VALUES (2, 20)
                 """);
-        a.rollback();
-        b.update("""
+
+        String insertB = """
                 INSERT INTO stock (id, qty)
                 VALUES (2, 30)
-                """);
+                """;
+        b.logWaiting(insertB);
+        ConcurrentAction taskB = startConcurrentAction(() -> b.update(insertB));
+
+        // B が主キーのロック待ちに入った状態で 1 秒後に A がロールバックする
+        sleepQuietly(1_000);
+        a.rollback();
+        taskB.await();
         b.commit();
         a.selectQty("""
                 SELECT qty
                   FROM stock
                  WHERE id = 2
                 """);
+    }
+
+    /** バックグラウンドスレッドでブロッキング SQL を開始する。 */
+    private static ConcurrentAction startConcurrentAction(SqlRunnable task) {
+        ConcurrentAction action = new ConcurrentAction(task);
+        action.start();
+        return action;
+    }
+
+    /** 指定ミリ秒だけ現在スレッドを待機させる。 */
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** SQLException を送出しうる処理の関数型インターフェース。 */
+    @FunctionalInterface
+    private interface SqlRunnable {
+        /** SQL 処理を実行する。 */
+        void run() throws SQLException;
+    }
+
+    /** 別スレッドで実行した SQL の完了と例外を待機・回収するラッパー。 */
+    private static final class ConcurrentAction {
+        private final SqlRunnable task;
+        private Thread thread;
+        private SQLException sqlError;
+        private RuntimeException runtimeError;
+
+        private ConcurrentAction(SqlRunnable task) {
+            this.task = task;
+        }
+
+        private void start() {
+            this.thread = new Thread(() -> {
+                try {
+                    task.run();
+                } catch (SQLException e) {
+                    this.sqlError = e;
+                } catch (RuntimeException e) {
+                    this.runtimeError = e;
+                }
+            });
+            this.thread.start();
+        }
+
+        private void await() throws SQLException {
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException("並行 SQL スレッドの待機が中断されました", e);
+            }
+            if (sqlError != null) {
+                throw sqlError;
+            }
+            if (runtimeError != null) {
+                throw runtimeError;
+            }
+        }
     }
 }

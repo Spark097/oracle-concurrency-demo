@@ -118,67 +118,83 @@ public final class SameRowScenarios {
         b.selectQty(SELECT_STOCK_QTY);
     }
 
-    /** シナリオ2: 未コミットの UPDATE が保持する行ロックにより、別セッションの FOR UPDATE は待機・タイムアウトする。 */
+    /** シナリオ2: 未コミットの UPDATE が保持する行ロックにより、別セッションの UPDATE は A のコミットまで待機する。 */
     private static void writeBlocksWrite(DbSession a, DbSession b) throws SQLException {
         a.update("""
                 UPDATE stock
                    SET qty = 5
                  WHERE id = 1
                 """);
-        // A が行ロックを保持しているため 2 秒待機後にタイムアウトする
-        b.selectQtyForUpdateWait(SELECT_STOCK_QTY_FOR_UPDATE_WAIT_2);
+
+        String updateB = """
+                UPDATE stock
+                   SET qty = 3
+                 WHERE id = 1
+                """;
+        b.logWaiting(updateB);
+        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(updateB));
+
+        // B が行ロック待ちに入った状態で 1 秒後に A がコミットする
+        sleepQuietly(1_000);
         a.commit();
-        // コミットでロック解放されたため最新値 5 を取得できる
-        b.selectQtyForUpdateWait(SELECT_STOCK_QTY_FOR_UPDATE_WAIT_2);
+        taskB.await();
+        b.commit();
+
+        a.selectQty(SELECT_STOCK_QTY);
     }
 
-    /** シナリオ3: Java 側で計算した定数で上書きすると、先の更新が後の更新に上書きされて失われる。 */
+    /** シナリオ3: Java 側で計算した定数で上書きすると、B がロック待ちしても先の更新が上書きされて失われる。 */
     private static void lostUpdate(DbSession a, DbSession b) throws SQLException {
         int qtyA = a.selectQty(SELECT_STOCK_QTY);
         int qtyB = b.selectQty(SELECT_STOCK_QTY);
 
-        // 双方とも古い読取値（10）をもとに Java 側で計算する
-        int nextQtyA = qtyA - 3;
-        int nextQtyB = qtyB - 5;
+        // 双方とも古い読取値（10）をもとに Java 側で 1 減算する
+        int nextQtyA = qtyA - 1;
+        int nextQtyB = qtyB - 1;
 
         a.update("""
                 UPDATE stock
                    SET qty = %d
                  WHERE id = 1
                 """.formatted(nextQtyA));
-        a.commit();
 
-        b.update("""
+        String updateB = """
                 UPDATE stock
                    SET qty = %d
                  WHERE id = 1
-                """.formatted(nextQtyB));
+                """.formatted(nextQtyB);
+        b.logWaiting(updateB);
+        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(updateB));
+
+        // B が行ロック待ちに入った状態で 1 秒後に A がコミットする
+        sleepQuietly(1_000);
+        a.commit();
+        taskB.await();
         b.commit();
 
-        // A の -3 が失われ、最終結果は 2 ではなく 5 になる
+        // A の -1 が失われ、最終結果は 8 ではなく 9 になる
         a.selectQty(SELECT_STOCK_QTY);
     }
 
-    /** シナリオ4: UPDATE 内で相対値（qty - n）を使うと、最新確定値から減算され更新が失われない。 */
+    /** シナリオ4: UPDATE 内で相対値（qty - 1）を使うと、待機後に最新確定値から減算され更新が失われない。 */
     private static void atomicUpdate(DbSession a, DbSession b) throws SQLException {
-        a.selectQty(SELECT_STOCK_QTY);
-        b.selectQty(SELECT_STOCK_QTY);
-
-        a.update("""
+        String decrementSql = """
                 UPDATE stock
-                   SET qty = qty - 3
+                   SET qty = qty - 1
                  WHERE id = 1
-                """);
+                """;
+        a.update(decrementSql);
+
+        b.logWaiting(decrementSql);
+        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(decrementSql));
+
+        // B が行ロック待ちに入った状態で 1 秒後に A がコミットする
+        sleepQuietly(1_000);
         a.commit();
-
-        b.update("""
-                UPDATE stock
-                   SET qty = qty - 5
-                 WHERE id = 1
-                """);
+        taskB.await();
         b.commit();
 
-        // 正しく 10 - 3 - 5 = 2 になる
+        // 正しく 10 - 1 - 1 = 8 になる
         a.selectQty(SELECT_STOCK_QTY);
     }
 
@@ -190,49 +206,57 @@ public final class SameRowScenarios {
         // B が行ロック取得を試みるが、A のロックにより 2 秒待機後にタイムアウトする
         b.selectQtyForUpdateWait(SELECT_STOCK_QTY_FOR_UPDATE_WAIT_2);
 
-        // A が 3 減算してコミットし、行ロックを解放する
+        // A が 1 減算してコミットし、行ロックを解放する
         a.update("""
                 UPDATE stock
                    SET qty = %d
                  WHERE id = 1
-                """.formatted(qtyA - 3));
+                """.formatted(qtyA - 1));
         a.commit();
 
-        // ロック解放後、B が再度 FOR UPDATE で最新値（7）を取得して 5 減算する
+        // ロック解放後、B が再度 FOR UPDATE で最新値（9）を取得して 1 減算する
         OptionalInt lockedQtyB = b.selectQtyForUpdateWait(SELECT_STOCK_QTY_FOR_UPDATE_WAIT_2);
         int qtyB = lockedQtyB.orElseThrow(() -> new SQLException("B が行ロックを取得できませんでした"));
         b.update("""
                 UPDATE stock
                    SET qty = %d
                  WHERE id = 1
-                """.formatted(qtyB - 5));
+                """.formatted(qtyB - 1));
         b.commit();
 
-        // 最終的な在庫を確認する
+        // 最終的な在庫を確認する（10 - 1 - 1 = 8）
         a.selectQty(SELECT_STOCK_QTY);
     }
 
-    /** シナリオ6: version 列を WHERE 条件に含め、更新行数 0 を検知したら再読込してリトライする。 */
+    /** シナリオ6: version 列を WHERE 条件に含め、待機後の再評価で 0 行更新を検知したら再読込してリトライする。 */
     private static void optimisticLock(DbSession a, DbSession b) throws SQLException {
         StockRow rowA = selectStockRow(a);
         StockRow rowB = selectStockRow(b);
 
-        // A が version=1 を条件に 3 減算してコミットする（version は 2 になる）
+        // A が version=1 を条件に 1 減算する（まだコミットしない）
         a.update("""
                 UPDATE stock
                    SET qty = %d, version = version + 1
                  WHERE id = 1
                    AND version = %d
-                """.formatted(rowA.qty() - 3, rowA.version()));
-        a.commit();
+                """.formatted(rowA.qty() - 1, rowA.version()));
 
-        // B が古い version=1 のまま更新を試みる（競合のため 0 行更新になる）
-        int updatedByB = b.update("""
+        // B が古い version=1 のまま更新を試み、A の行ロック解放を待つ
+        String updateB = """
                 UPDATE stock
                    SET qty = %d, version = version + 1
                  WHERE id = 1
                    AND version = %d
-                """.formatted(rowB.qty() - 5, rowB.version()));
+                """.formatted(rowB.qty() - 1, rowB.version());
+        b.logWaiting(updateB);
+        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(updateB));
+
+        // B が行ロック待ちに入った状態で 1 秒後に A がコミットする（version は 2 になる）
+        sleepQuietly(1_000);
+        a.commit();
+
+        // 待機後、Oracle は新しい version=2 で WHERE を再評価し 0 行更新になる
+        int updatedByB = taskB.await();
 
         // 0 行更新なら最新行を読み直してリトライする
         if (updatedByB == 0) {
@@ -242,11 +266,11 @@ public final class SameRowScenarios {
                        SET qty = %d, version = version + 1
                      WHERE id = 1
                        AND version = %d
-                    """.formatted(latestB.qty() - 5, latestB.version()));
+                    """.formatted(latestB.qty() - 1, latestB.version()));
         }
         b.commit();
 
-        // 最終的な在庫とバージョンを確認する
+        // 最終的な在庫とバージョンを確認する（qty=8, version=3）
         selectStockRow(a);
     }
 
@@ -254,5 +278,70 @@ public final class SameRowScenarios {
     private static StockRow selectStockRow(DbSession session) throws SQLException {
         return session.selectOne(
                 SELECT_STOCK_QTY_AND_VERSION, rs -> new StockRow(rs.getInt(1), rs.getInt(2)), StockRow::format);
+    }
+
+    /** バックグラウンドスレッドでブロッキング UPDATE を開始する。 */
+    private static ConcurrentUpdate startConcurrentUpdate(SqlIntSupplier task) {
+        ConcurrentUpdate holder = new ConcurrentUpdate(task);
+        holder.start();
+        return holder;
+    }
+
+    /** 指定ミリ秒だけ現在スレッドを待機させる。 */
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** SQLException を送出しうる整数返却処理の関数型インターフェース。 */
+    @FunctionalInterface
+    private interface SqlIntSupplier {
+        /** SQL 処理を実行して結果の整数値を返す。 */
+        int get() throws SQLException;
+    }
+
+    /** 別スレッドで実行した SQL の結果または例外を待機・回収するラッパー。 */
+    private static final class ConcurrentUpdate {
+        private final SqlIntSupplier task;
+        private Thread thread;
+        private int result;
+        private SQLException sqlError;
+        private RuntimeException runtimeError;
+
+        private ConcurrentUpdate(SqlIntSupplier task) {
+            this.task = task;
+        }
+
+        private void start() {
+            this.thread = new Thread(() -> {
+                try {
+                    this.result = task.get();
+                } catch (SQLException e) {
+                    this.sqlError = e;
+                } catch (RuntimeException e) {
+                    this.runtimeError = e;
+                }
+            });
+            this.thread.start();
+        }
+
+        private int await() throws SQLException {
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException("並行更新スレッドの待機が中断されました", e);
+            }
+            if (sqlError != null) {
+                throw sqlError;
+            }
+            if (runtimeError != null) {
+                throw runtimeError;
+            }
+            return result;
+        }
     }
 }

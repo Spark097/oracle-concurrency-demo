@@ -55,12 +55,17 @@ public final class DbSession implements AutoCloseable {
         }
     }
 
+    /** 並行実行時にロック待ち開始ログを出力する。 */
+    public void logWaiting(String sql) {
+        logger.logWaiting(name, sql);
+    }
+
     /** UPDATE / INSERT 文を実行し、更新行数をタイムラインへ出力して返す。 */
     public int update(String sql) throws SQLException {
         long start = System.nanoTime();
         try (Statement stmt = connection.createStatement()) {
             int updated = stmt.executeUpdate(sql);
-            logger.log(name, sql, updated + "行更新", start);
+            logger.log(name, sql, formatAffectedRows(sql, updated), start);
             return updated;
         }
     }
@@ -75,7 +80,7 @@ public final class DbSession implements AutoCloseable {
             stmt.setQueryTimeout(timeoutSeconds);
             int updated = stmt.executeUpdate(sql);
             connection.setNetworkTimeout(Runnable::run, 0);
-            logger.log(name, sql, updated + "行更新", start);
+            logger.log(name, sql, formatAffectedRows(sql, updated), start);
             return OptionalInt.of(updated);
         } catch (SQLException e) {
             if (e.getErrorCode() == ORA_USER_REQUESTED_CANCEL) {
@@ -97,7 +102,7 @@ public final class DbSession implements AutoCloseable {
         long start = System.nanoTime();
         try (Statement stmt = connection.createStatement()) {
             int updated = stmt.executeUpdate(sql);
-            logger.log(name, sql, updated + "行更新", start);
+            logger.log(name, sql, formatAffectedRows(sql, updated), start);
             return OptionalInt.of(updated);
         } catch (SQLException e) {
             if (isExpected(e.getErrorCode(), expectedOraCodes)) {
@@ -189,16 +194,20 @@ public final class DbSession implements AutoCloseable {
 
     /** 現在のトランザクションをコミットして結果を出力する。 */
     public void commit() throws SQLException {
-        long start = System.nanoTime();
-        connection.commit();
-        logger.log(name, "COMMIT", "コミット完了", start);
+        synchronized (logger) {
+            long start = System.nanoTime();
+            connection.commit();
+            logger.log(name, "COMMIT", "コミット完了", start);
+        }
     }
 
     /** 現在のトランザクションを明示的にロールバックして結果を出力する。 */
     public void rollback() throws SQLException {
-        long start = System.nanoTime();
-        connection.rollback();
-        logger.log(name, "ROLLBACK", "ロールバック完了", start);
+        synchronized (logger) {
+            long start = System.nanoTime();
+            connection.rollback();
+            logger.log(name, "ROLLBACK", "ロールバック完了", start);
+        }
     }
 
     /** 未確定の変更をロールバックし、接続を安全にクローズする。 */
@@ -253,6 +262,15 @@ public final class DbSession implements AutoCloseable {
     private void reopenConnection() throws SQLException {
         close();
         this.connection = config.openConnection();
+    }
+
+    /** SQL の種類に応じて影響行数の表示ラベル（行挿入 / 行更新）を返す。 */
+    private static String formatAffectedRows(String sql, int count) {
+        String trimmed = sql.trim().toUpperCase(Locale.US);
+        if (trimmed.startsWith("INSERT")) {
+            return count + "行挿入";
+        }
+        return count + "行更新";
     }
 
     /** Oracle エラーコードを日本語の説明付き文字列に整形する。 */
