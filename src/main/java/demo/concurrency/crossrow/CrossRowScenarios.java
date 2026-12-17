@@ -1,5 +1,7 @@
-package demo.concurrency.part3;
+package demo.concurrency.crossrow;
 
+import demo.common.ConcurrentHelper;
+import demo.common.ConcurrentHelper.VoidTask;
 import demo.common.DatabaseConfig;
 import demo.common.DbSession;
 import demo.common.ScenarioRunner.ScenarioDefinition;
@@ -7,7 +9,7 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.OptionalInt;
 
-/** 第3回: 複数行にまたがる競合（ライトスキュー）とその対策シナリオ集（シナリオ13〜20）。 */
+/** 複数行・複数テーブルにまたがる競合（ライトスキュー）とその対策シナリオ集（シナリオ13〜20）。 */
 public final class CrossRowScenarios {
 
     private static final int ORA_FOR_UPDATE_NOT_ALLOWED_WITH_AGGREGATE = 1786;
@@ -324,10 +326,10 @@ public final class CrossRowScenarios {
         a.update(updateSql);
 
         b.logWaiting(updateSql);
-        ConcurrentAction taskB = startConcurrentAction(() -> b.update(updateSql));
+        VoidTask taskB = ConcurrentHelper.start(() -> b.update(updateSql));
 
         // B が行ロック待ちに入った状態で 1 秒後に A がコミットする（open_amount=950）
-        sleepQuietly(1_000);
+        ConcurrentHelper.sleepQuietly(1_000);
         a.commit();
 
         // 待機後、Oracle は新しい open_amount=950 で条件を再評価し 0 行更新になる
@@ -339,68 +341,5 @@ public final class CrossRowScenarios {
                   FROM customer
                  WHERE id = 1
                 """, "open_amount");
-    }
-
-    /** バックグラウンドスレッドでブロッキング SQL を開始する。 */
-    private static ConcurrentAction startConcurrentAction(SqlRunnable task) {
-        ConcurrentAction action = new ConcurrentAction(task);
-        action.start();
-        return action;
-    }
-
-    /** 指定ミリ秒だけ現在スレッドを待機させる。 */
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    /** SQLException を送出しうる処理の関数型インターフェース。 */
-    @FunctionalInterface
-    private interface SqlRunnable {
-        /** SQL 処理を実行する。 */
-        void run() throws SQLException;
-    }
-
-    /** 別スレッドで実行した SQL の完了と例外を待機・回収するラッパー。 */
-    private static final class ConcurrentAction {
-        private final SqlRunnable task;
-        private Thread thread;
-        private SQLException sqlError;
-        private RuntimeException runtimeError;
-
-        private ConcurrentAction(SqlRunnable task) {
-            this.task = task;
-        }
-
-        private void start() {
-            this.thread = new Thread(() -> {
-                try {
-                    task.run();
-                } catch (SQLException e) {
-                    this.sqlError = e;
-                } catch (RuntimeException e) {
-                    this.runtimeError = e;
-                }
-            });
-            this.thread.start();
-        }
-
-        private void await() throws SQLException {
-            try {
-                thread.join();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new SQLException("並行 SQL スレッドの待機が中断されました", e);
-            }
-            if (sqlError != null) {
-                throw sqlError;
-            }
-            if (runtimeError != null) {
-                throw runtimeError;
-            }
-        }
     }
 }

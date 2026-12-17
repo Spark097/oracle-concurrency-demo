@@ -1,5 +1,7 @@
-package demo.concurrency.part1;
+package demo.concurrency.samerow;
 
+import demo.common.ConcurrentHelper;
+import demo.common.ConcurrentHelper.IntTask;
 import demo.common.DatabaseConfig;
 import demo.common.DbSession;
 import demo.common.ScenarioRunner.ScenarioDefinition;
@@ -7,7 +9,7 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.OptionalInt;
 
-/** 第1回: 同一行に対する並行更新・ロック制御のシナリオ集（シナリオ1〜6）。 */
+/** 同一行に対する並行更新・ロック制御のシナリオ集（シナリオ1〜6）。 */
 public final class SameRowScenarios {
 
     private static final String SELECT_STOCK_QTY = """
@@ -132,10 +134,10 @@ public final class SameRowScenarios {
                  WHERE id = 1
                 """;
         b.logWaiting(updateB);
-        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(updateB));
+        IntTask taskB = ConcurrentHelper.startInt(() -> b.update(updateB));
 
         // B が行ロック待ちに入った状態で 1 秒後に A がコミットする
-        sleepQuietly(1_000);
+        ConcurrentHelper.sleepQuietly(1_000);
         a.commit();
         taskB.await();
         b.commit();
@@ -143,12 +145,12 @@ public final class SameRowScenarios {
         a.selectQty(SELECT_STOCK_QTY);
     }
 
-    /** シナリオ3: Java 側で計算した定数で上書きすると、B がロック待ちしても先の更新が上書きされて失われる。 */
+    /** シナリオ3: アプリ側で計算した定数で上書きすると、B がロック待ちしても先の更新が上書きされて失われる。 */
     private static void lostUpdate(DbSession a, DbSession b) throws SQLException {
         int qtyA = a.selectQty(SELECT_STOCK_QTY);
         int qtyB = b.selectQty(SELECT_STOCK_QTY);
 
-        // 双方とも古い読取値（10）をもとに Java 側で 1 減算する
+        // 双方とも古い読取値（10）をもとにアプリ側で 1 減算する
         int nextQtyA = qtyA - 1;
         int nextQtyB = qtyB - 1;
 
@@ -164,10 +166,10 @@ public final class SameRowScenarios {
                  WHERE id = 1
                 """.formatted(nextQtyB);
         b.logWaiting(updateB);
-        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(updateB));
+        IntTask taskB = ConcurrentHelper.startInt(() -> b.update(updateB));
 
         // B が行ロック待ちに入った状態で 1 秒後に A がコミットする
-        sleepQuietly(1_000);
+        ConcurrentHelper.sleepQuietly(1_000);
         a.commit();
         taskB.await();
         b.commit();
@@ -186,10 +188,10 @@ public final class SameRowScenarios {
         a.update(decrementSql);
 
         b.logWaiting(decrementSql);
-        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(decrementSql));
+        IntTask taskB = ConcurrentHelper.startInt(() -> b.update(decrementSql));
 
         // B が行ロック待ちに入った状態で 1 秒後に A がコミットする
-        sleepQuietly(1_000);
+        ConcurrentHelper.sleepQuietly(1_000);
         a.commit();
         taskB.await();
         b.commit();
@@ -249,10 +251,10 @@ public final class SameRowScenarios {
                    AND version = %d
                 """.formatted(rowB.qty() - 1, rowB.version());
         b.logWaiting(updateB);
-        ConcurrentUpdate taskB = startConcurrentUpdate(() -> b.update(updateB));
+        IntTask taskB = ConcurrentHelper.startInt(() -> b.update(updateB));
 
         // B が行ロック待ちに入った状態で 1 秒後に A がコミットする（version は 2 になる）
-        sleepQuietly(1_000);
+        ConcurrentHelper.sleepQuietly(1_000);
         a.commit();
 
         // 待機後、Oracle は新しい version=2 で WHERE を再評価し 0 行更新になる
@@ -278,70 +280,5 @@ public final class SameRowScenarios {
     private static StockRow selectStockRow(DbSession session) throws SQLException {
         return session.selectOne(
                 SELECT_STOCK_QTY_AND_VERSION, rs -> new StockRow(rs.getInt(1), rs.getInt(2)), StockRow::format);
-    }
-
-    /** バックグラウンドスレッドでブロッキング UPDATE を開始する。 */
-    private static ConcurrentUpdate startConcurrentUpdate(SqlIntSupplier task) {
-        ConcurrentUpdate holder = new ConcurrentUpdate(task);
-        holder.start();
-        return holder;
-    }
-
-    /** 指定ミリ秒だけ現在スレッドを待機させる。 */
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    /** SQLException を送出しうる整数返却処理の関数型インターフェース。 */
-    @FunctionalInterface
-    private interface SqlIntSupplier {
-        /** SQL 処理を実行して結果の整数値を返す。 */
-        int get() throws SQLException;
-    }
-
-    /** 別スレッドで実行した SQL の結果または例外を待機・回収するラッパー。 */
-    private static final class ConcurrentUpdate {
-        private final SqlIntSupplier task;
-        private Thread thread;
-        private int result;
-        private SQLException sqlError;
-        private RuntimeException runtimeError;
-
-        private ConcurrentUpdate(SqlIntSupplier task) {
-            this.task = task;
-        }
-
-        private void start() {
-            this.thread = new Thread(() -> {
-                try {
-                    this.result = task.get();
-                } catch (SQLException e) {
-                    this.sqlError = e;
-                } catch (RuntimeException e) {
-                    this.runtimeError = e;
-                }
-            });
-            this.thread.start();
-        }
-
-        private int await() throws SQLException {
-            try {
-                thread.join();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new SQLException("並行更新スレッドの待機が中断されました", e);
-            }
-            if (sqlError != null) {
-                throw sqlError;
-            }
-            if (runtimeError != null) {
-                throw runtimeError;
-            }
-            return result;
-        }
     }
 }

@@ -1,11 +1,24 @@
 # Oracle 並行処理デモ
 
-Oracle Database の並行処理の挙動（読み取り一貫性、行ロック、ロストアップデート、アトミック更新）を、純粋な JDBC とシングルスレッドで再現するデモプログラムです。
+Oracle Database の並行処理の挙動（MVCC・読み取り一貫性、行ロック、ロストアップデート、アトミック更新、悲観ロック・楽観ロック、同じ主キーの同時 `INSERT`、複数行のライトスキュー）を、純粋な JDBC で実測・再現するデモプログラムです。
+
+## 連載記事とシナリオ番号の対応表
+
+本リポジトリの実測ログをもとにした連載記事（[docs/articles/](docs/articles/)）との対応は次のとおりです。
+
+| 記事 | テーマ | 記事内の実験番号 | リポジトリのシナリオ番号 | パッケージ |
+| :--- | :--- | :--- | :--- | :--- |
+| **第1回** | 分類1（読み取り＋読み取り）＆ 分類2（読み書き＋読み取り：MVCC） | 2-1〜2-5 | `1`, `7`, `8`, `9`, `10` | `samerow`, `readconsistency` |
+| **第2回** | 分類3の前半（行ロックで守れるケース） | 実験1〜7 | `2`, `3`, `4`, `5`, `6`, `12`, `12b` | `samerow`, `readconsistency` |
+| **第3回** | 分類3の後半（行ロックだけでは守れないケース） | 実験1〜8 | `13`, `14`, `15`, `17`, `16`, `18`, `19`, `20` | `crossrow` |
+
+- 第1回（Qiita公開済）: [実測ログで理解するOracleの並行処理【第1回：3つの分類とOracleのMVCC】](https://qiita.com/ka9165421/items/143e4c538b5c62442123)
+- 記事アーカイブ: [docs/articles/](docs/articles/)
 
 ## 前提環境
 
 - GitHub Codespaces（`.devcontainer` により JDK 25・Maven・Docker が自動構成されます）
-- またはローカルの JDK 25・Maven・Docker 環境
+- またはローカルの JDK 21+・Maven・Docker 環境
 
 ## 起動方法
 
@@ -36,7 +49,7 @@ ORACLE_PASSWORD=your_password mvn -q compile exec:java
 特定のシナリオ番号だけ実行したい場合は `-Dexec.args` で指定できます。
 
 ```bash
-mvn -q compile exec:java -Dexec.args="5 6"
+mvn -q compile exec:java -Dexec.args="2 3 4 5 6 12 12b"
 ```
 
 ## フォーマット・静的解析
