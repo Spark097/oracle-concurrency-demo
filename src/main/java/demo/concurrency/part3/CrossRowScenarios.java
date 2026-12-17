@@ -261,7 +261,7 @@ public final class CrossRowScenarios {
                 """, ORA_FOR_UPDATE_NOT_ALLOWED_WITH_AGGREGATE, ORA_CANNOT_SELECT_FOR_UPDATE_FROM_VIEW);
     }
 
-    /** シナリオ18: 新規 INSERT 同士は行ロックが競合しないため、与信枠 1000 を超えて登録されてしまう。 */
+    /** シナリオ18: 新規 INSERT 同士は主キーが異なるため一切待機せず、与信枠 1000 を超えて登録されてしまう。 */
     private static void phantomWriteSkew(DbSession a, DbSession b) throws SQLException {
         a.selectInt(SELECT_CUSTOMER_ORDER_SUM, "sum");
         b.selectInt(SELECT_CUSTOMER_ORDER_SUM, "sum");
@@ -270,12 +270,13 @@ public final class CrossRowScenarios {
                 INSERT INTO customer_order (id, customer_id, amount)
                 VALUES (2, 1, 150)
                 """);
-        a.commit();
-
+        // 主キーが異なるため、A が未コミットでも B は待たずに挿入できる
         b.update("""
                 INSERT INTO customer_order (id, customer_id, amount)
                 VALUES (3, 1, 150)
                 """);
+
+        a.commit();
         b.commit();
 
         a.selectInt(SELECT_CUSTOMER_ORDER_SUM, "sum");
@@ -312,22 +313,25 @@ public final class CrossRowScenarios {
         a.selectInt(SELECT_CUSTOMER_ORDER_SUM, "sum");
     }
 
-    /** シナリオ20: 親行に集計値 open_amount を持ち、条件付きアトミック更新で与信枠チェックと加算を同時に行う。 */
+    /** シナリオ20: 親行に集計値 open_amount を持ち、条件付きアトミック更新で待機後の再評価により超過を防ぐ。 */
     private static void fixByOpenAmountColumn(DbSession a, DbSession b) throws SQLException {
-        a.update("""
+        String updateSql = """
                 UPDATE customer
                    SET open_amount = open_amount + 150
                  WHERE id = 1
                    AND open_amount + 150 <= credit_limit
-                """);
+                """;
+        a.update(updateSql);
+
+        b.logWaiting(updateSql);
+        ConcurrentAction taskB = startConcurrentAction(() -> b.update(updateSql));
+
+        // B が行ロック待ちに入った状態で 1 秒後に A がコミットする（open_amount=950）
+        sleepQuietly(1_000);
         a.commit();
 
-        b.update("""
-                UPDATE customer
-                   SET open_amount = open_amount + 150
-                 WHERE id = 1
-                   AND open_amount + 150 <= credit_limit
-                """);
+        // 待機後、Oracle は新しい open_amount=950 で条件を再評価し 0 行更新になる
+        taskB.await();
         b.commit();
 
         a.selectInt("""
@@ -335,5 +339,68 @@ public final class CrossRowScenarios {
                   FROM customer
                  WHERE id = 1
                 """, "open_amount");
+    }
+
+    /** バックグラウンドスレッドでブロッキング SQL を開始する。 */
+    private static ConcurrentAction startConcurrentAction(SqlRunnable task) {
+        ConcurrentAction action = new ConcurrentAction(task);
+        action.start();
+        return action;
+    }
+
+    /** 指定ミリ秒だけ現在スレッドを待機させる。 */
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** SQLException を送出しうる処理の関数型インターフェース。 */
+    @FunctionalInterface
+    private interface SqlRunnable {
+        /** SQL 処理を実行する。 */
+        void run() throws SQLException;
+    }
+
+    /** 別スレッドで実行した SQL の完了と例外を待機・回収するラッパー。 */
+    private static final class ConcurrentAction {
+        private final SqlRunnable task;
+        private Thread thread;
+        private SQLException sqlError;
+        private RuntimeException runtimeError;
+
+        private ConcurrentAction(SqlRunnable task) {
+            this.task = task;
+        }
+
+        private void start() {
+            this.thread = new Thread(() -> {
+                try {
+                    task.run();
+                } catch (SQLException e) {
+                    this.sqlError = e;
+                } catch (RuntimeException e) {
+                    this.runtimeError = e;
+                }
+            });
+            this.thread.start();
+        }
+
+        private void await() throws SQLException {
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException("並行 SQL スレッドの待機が中断されました", e);
+            }
+            if (sqlError != null) {
+                throw sqlError;
+            }
+            if (runtimeError != null) {
+                throw runtimeError;
+            }
+        }
     }
 }

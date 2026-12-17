@@ -23,7 +23,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **第 1 回** | 分類1（読み取り＋読み取り）＆ 分類2（読み書き＋読み取り：Oracle の MVCC） | シナリオ `1`, `7`, `8`, `9`, `10` | ✅ 已公开发布（Qiita & Advent Calendar） | Qiita: https://qiita.com/ka9165421/items/143e4c538b5c62442123<br>日文存档: [articles/part1-qiita.md](articles/part1-qiita.md)<br>中文存档: [articles/part1-cn.md](articles/part1-cn.md) |
 | **第 2 回** | 分類3の前半：行ロックで守れるケース（行ロック・ロストアップデート・アトミック更新・悲観ロック・楽観ロック・同じ主キーの同時 `INSERT`） | シナリオ `2`〜`6`, `12`, `12b` | ✍️ 初稿完成（待作者审阅发布） | 日文存档: [articles/part2-qiita.md](articles/part2-qiita.md)<br>中文存档: [articles/part2-cn.md](articles/part2-cn.md) |
-| **第 3 回** | 分類3の後半：行ロックだけでは守れないケース（複数行のライトスキュー・与信枠超過・対策パターン） | シナリオ `13`〜`20` | 📝 未开始（等待第 2 回完成后提供骨架） | `articles/part3-qiita.md`（予定） |
+| **第 3 回** | 分類3の後半：行ロックだけでは守れないケース（複数行のライトスキュー・与信枠超過・対策パターン） | シナリオ `13`〜`20` | ✍️ 初稿完成（待作者审阅发布） | 日文存档: [articles/part3-qiita.md](articles/part3-qiita.md)<br>中文存档: [articles/part3-cn.md](articles/part3-cn.md) |
 
 ---
 
@@ -37,7 +37,9 @@ docs/
     ├── part1-qiita.md  # 第 1 回日文版最终存档（已发布）
     ├── part1-cn.md     # 第 1 回中文版最终存档
     ├── part2-qiita.md  # 第 2 回日文版（初稿完成）
-    └── part2-cn.md     # 第 2 回中文版（初稿完成）
+    ├── part2-cn.md     # 第 2 回中文版（初稿完成）
+    ├── part3-qiita.md  # 第 3 回日文版（初稿完成）
+    └── part3-cn.md     # 第 3 回中文版（初稿完成）
 ```
 
 ---
